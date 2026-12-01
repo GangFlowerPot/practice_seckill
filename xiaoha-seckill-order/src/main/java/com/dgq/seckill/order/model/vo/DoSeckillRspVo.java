@@ -17,17 +17,7 @@ import java.time.LocalDateTime;
 @Builder
 public class DoSeckillRspVo {
 
-    private Long orderId;
-
     private String orderNo;
 
-    private String goodsName;
-
-    private String goodsImg;
-
-    private BigDecimal seckillPrice;
-
     private Integer status;
-
-    private LocalDateTime expireTime;
 }

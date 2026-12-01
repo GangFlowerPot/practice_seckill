@@ -2,9 +2,11 @@ package com.dgq.seckill.order.controller;
 
 import com.dgq.seckill.common.aspect.ApiOperationLog;
 import com.dgq.seckill.common.utils.Response;
-import com.dgq.seckill.order.model.vo.DoSeckillReqVo;
-import com.dgq.seckill.order.model.vo.DoSeckillRspVo;
+import com.dgq.seckill.order.model.vo.*;
 import com.dgq.seckill.order.service.OrderService;
+import com.dgq.seckill.order.service.SeckillOrderResultNotifyService;
+
+import cn.dev33.satoken.stp.StpUtil;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.validation.annotation.Validated;
@@ -12,6 +14,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.http.MediaType;
 
 @RestController
 @RequestMapping("/seckill/order")
@@ -21,9 +25,27 @@ public class OrderController {
     @Resource
     private OrderService orderService;
 
+    @Resource
+    private SeckillOrderResultNotifyService seckillOrderResultNotifyService;
+
     @PostMapping
     @ApiOperationLog(description = "秒杀下单")
     public Response<DoSeckillRspVo> doSeckill(@RequestBody @Validated DoSeckillReqVo reqVo) {
         return orderService.doSeckill(reqVo);
+    }
+
+    @PostMapping("/result")
+    @ApiOperationLog(description = "查询秒杀订单处理结果")
+    public Response<FindSeckillOrderResultRspVO> findSeckillOrderResult(
+            @RequestBody @Validated FindSeckillOrderResultReqVO reqVO) {
+        return orderService.findSeckillOrderResult(reqVO);
+    }
+
+    @PostMapping(value = "/result/subscribe", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @ApiOperationLog (description = "订阅秒杀订单处理结果")
+    public SseEmitter subscribeSeckillOrderResult(@RequestBody @Validated SubscribeSeckillOrderResultReqVO reqVO) {
+        // 获取当前登录用户id
+        long userId = StpUtil.getLoginIdAsLong();
+        return seckillOrderResultNotifyService.subscribe(userId, reqVO.getOrderNo());
     }
 }

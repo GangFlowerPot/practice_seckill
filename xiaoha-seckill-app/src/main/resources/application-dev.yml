@@ -46,6 +46,21 @@ spring:
           min-idle: 5
           # 连接池最大阻塞等待时间（毫秒），-1 表示无限制
           max-wait: 3000
+  rabbitmq: # RabbitMQ 配置
+    host: 127.0.0.1 # RabbitMQ 服务器地址
+    port: 5672 # AMQP 协议端口
+    username: seckill # 用户名
+    password: qwe123!@#
+    virtual-host: /seckill # 虚拟主机
+    connection-timeout: 15000 # 连接超时时间（毫秒）
+    publisher-confirm-type: correlated # 开启生产者 Confirm，消息到达交换机后回调确认
+    publisher-returns: true # 开启 Return，消息无法路由到队列时回调退回
+    template:
+      mandatory: true # 配合 Return 使用，无法路由时不静默丢弃消息
+    listener: # 消费者监听器配置
+      simple:
+        prefetch: 5 # 每个消费者最多持有 5 条未 ack 消息
+        acknowledge-mode: manual # 开启手动ack，消费者处理成功后再确认消息
 # MyBatis 开发环境专属配置
 mybatis:
   configuration:

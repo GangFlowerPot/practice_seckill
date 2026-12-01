@@ -40,6 +40,12 @@ public class RedisKeyConstants {
     // 商品布隆过滤器 Key
     public static final String SECKILL_GOODS_BLOOM_KEY = "seckill:bloom:goods";
 
+    // 秒杀订单处理状态 key 前缀
+    public static final String SECKILL_ORDER_STATUS_PREFIX = "seckill:order:status:";
+
+    // 秒杀订单处理状态过期时间
+    public static final long SECKILL_ORDER_STATUS_TTL_MINUTES = 30;
+
     /**
      * 根据活动结束时间动态计算缓存 TTL（秒）
      *
