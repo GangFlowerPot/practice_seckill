@@ -46,6 +46,46 @@ public class RedisKeyConstants {
     // 秒杀订单处理状态过期时间
     public static final long SECKILL_ORDER_STATUS_TTL_MINUTES = 30;
 
+    // 秒杀库存 Key 前缀
+    public static final String SECKILL_STOCK_PREFIX = "seckill:stock:";
+
+    // 秒杀用户购买标记 Key 前缀
+    public static final String SECKILL_USER_ORDER_PREFIX = "seckill:user:order:";
+
+    // 秒杀活动商品元数据 Key 前缀
+    public static final String SECKILL_ACTIVITY_GOODS_META_PREFIX = "seckill:activity:goods:meta:";
+
+    // 秒杀订单待会不上下文 key 前缀
+    public static final String SECKILL_ORDER_COMPENSATION_PREFIX = "seckill:order:compensation:";
+
+    // 秒杀商品售罄标记 key 前缀
+    public static final String SECKILL_SOLD_OUT_PREFIX = "seckill:soldout:";
+
+    // 构建秒杀商品售罄标记 Key
+    public static String buildSeckillSoldOutKey(Long activityId, Long goodsId) {
+        return SECKILL_SOLD_OUT_PREFIX + activityId + ":" + goodsId;
+    }
+
+    // 构建秒杀订单待会不上下文 Key
+    public static String buildSeckillOrderCompensationKey(String orderNo) {
+        return SECKILL_ORDER_COMPENSATION_PREFIX + orderNo;
+    }
+
+    // 构建秒杀活动商品元数据 Key
+    public static String buildSeckillActivityGoodsMetaKey(Long activityId, Long goodsId) {
+        return SECKILL_ACTIVITY_GOODS_META_PREFIX + activityId + ":" + goodsId;
+    }
+
+    // 构建秒杀用户购买标记 Key
+    public static String buildSeckillUserOrderKey(Long activityId, Long goodsId, Long userId) {
+        return SECKILL_USER_ORDER_PREFIX + activityId + ":" + goodsId + ":" + userId;
+    }
+
+    // 构建秒杀库存 Key
+    public static String buildSeckillStockKey(Long activityId, Long goodsId) {
+        return SECKILL_STOCK_PREFIX + activityId + ":" + goodsId;
+    }
+
     /**
      * 根据活动结束时间动态计算缓存 TTL（秒）
      *

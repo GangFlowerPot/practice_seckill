@@ -11,6 +11,7 @@ import com.dgq.seckill.common.domain.mapper.*;
 import com.dgq.seckill.common.enums.ActivityStatusEnum;
 import com.dgq.seckill.common.enums.ResponseCodeEnum;
 import com.dgq.seckill.common.exception.BizException;
+import com.dgq.seckill.common.model.dto.SeckillActivityGoodsMetaDTO;
 import com.dgq.seckill.common.utils.JsonUtils;
 import com.dgq.seckill.common.utils.Response;
 import com.dgq.seckill.goods.model.vo.FindSeckillGoodsDetailReqVO;
@@ -18,11 +19,14 @@ import com.dgq.seckill.goods.model.vo.FindSeckillGoodsDetailRspVO;
 import com.dgq.seckill.goods.model.vo.FindSeckillGoodsListReqVO;
 import com.dgq.seckill.goods.model.vo.FindSeckillGoodsListRspVO;
 import com.dgq.seckill.goods.service.GoodsService;
+import com.dgq.seckill.goods.utils.SeckillGoodsStockUtils;
+
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 
 import org.redisson.api.RBloomFilter;
 import org.redisson.api.RedissonClient;
+import org.springframework.amqp.rabbit.core.BrokerEvent;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -173,6 +177,10 @@ public class GoodsServiceImpl implements GoodsService {
             rspVOS.add(rspVO);
         }
 
+        // DB 中的 seckill_stock 只是兜底值
+        // 活动期间页面展示的实时库存，仍然优先从 Redis 秒杀库存 key 中组合
+        supplementStock(rspVOS, activityId);
+
         // 将商品列表写入 Redis 缓存
         log.info("==> 商品列表缓存未命中，将数据写入 Redis 和本地缓存中，redisKey：{}", redisKey);
 
@@ -196,6 +204,7 @@ public class GoodsServiceImpl implements GoodsService {
 
     // 实时补充库存字段（库存变化频繁，每次从数据库实时查询）
     private void supplementStock(List<FindSeckillGoodsListRspVO> cachedList, Long activityId) {
+        /**
         // 根据活动 ID 查询秒杀商品的实时库存（仅查 id 和 seckill_stock 字段，减少 IO 开销）
         List<SeckillGoodsDO> seckillGoodsDOS = seckillGoodsDOMapper.selectStockByActivityId(activityId);
 
@@ -209,6 +218,35 @@ public class GoodsServiceImpl implements GoodsService {
             if (Objects.nonNull(stock))
                 rspVO.setSeckillStock(stock);
         }
+        */
+        if (CollUtil.isEmpty(cachedList)) {
+            return ;
+        }
+
+        // 批量构建秒杀库存 key，后面用于 MGET 一次性读取库存数据
+        List<String> stockKeys = cachedList.stream()
+            .map(item -> RedisKeyConstants.buildSeckillStockKey(activityId, item.getGoodsId()))
+            .toList();
+
+        List<String> stockValues = stringRedisTemplate.opsForValue().multiGet(stockKeys);
+        for (int i = 0; i < cachedList.size(); i++) {
+            FindSeckillGoodsListRspVO rspVO = cachedList.get(i);
+            String stockValue = getValue(stockValues, i);
+            rspVO.setSeckillStock(SeckillGoodsStockUtils.resolveDisplayStock(stockValue, rspVO.getSeckillStock()));
+        }
+    }
+
+    /**
+     * 安全获取列表指定下标的值
+     * @param values Redis 批量查询结果
+     * @param index 下标
+     * @return 指定下标对应的值
+     */
+    private String getValue(List<String> values, int index) {
+        if (Objects.isNull(values) || index >= values.size()) {
+            return null;
+        }
+        return values.get(index);
     }
 
     @Override
@@ -256,6 +294,7 @@ public class GoodsServiceImpl implements GoodsService {
                 log.info("==> 命中空值缓存，商品不存在，redisKey：{}", redisKey);
                 throw new BizException(ResponseCodeEnum.SECKILL_GOODS_NOT_EXIST);
             }
+            // 手动将 String 字符串，反序列化为商品详情对象
             FindSeckillGoodsDetailRspVO cachedDetail =
                 processCachedGoodsDetail(redisJsonValue, activityId, goodsId);
 
@@ -319,10 +358,13 @@ public class GoodsServiceImpl implements GoodsService {
             rspVO.setGoodsPrice(goodsDO.getGoodsPrice());
         }
 
-        // 设置商品详情
+        // 设置商品详情 HTML
         if (Objects.nonNull(goodsDetailDO)) {
             rspVO.setGoodsDetail(goodsDetailDO.getDetailContent());
         }
+
+        // 缓存未命中时，也要优先组合 Redis 实时库存，避免返回 DB 中的库存快照
+        supplementStock(rspVO, activityId, goodsId);
 
         // 将商品详情写入 Redis 缓存
         log.info("==> 商品详情缓存未命中，将数据写入 Redis 和本地缓存，redisKey：{}", redisKey);
@@ -356,6 +398,12 @@ public class GoodsServiceImpl implements GoodsService {
         if (Objects.isNull(activityDO)) {
             log.info("==> 预热跳过：活动不存在，activityId：{}", activityId);
             throw new BizException(ResponseCodeEnum.SECKILL_ACTIVITY_NOT_EXIST);
+        }
+
+        // 判断活动是否已经结束
+        if (Objects.isNull(activityDO.getEndTime()) || !LocalDateTime.now().isBefore(activityDO.getEndTime())) {
+            log.info("==> 预热跳过：活动已结束，activityId：{}", activityId);
+            throw new BizException(ResponseCodeEnum.SECKILL_ACTIVITY_ENDED);
         }
 
         // 2.计算动态缓存 TTL 过期时间
@@ -437,6 +485,28 @@ public class GoodsServiceImpl implements GoodsService {
             listRspVOS.add(vo);
         }
 
+        // 预热秒杀下单元数据（主要用于下单接口中读取）
+        for (SeckillGoodsDO seckillGoodsDO : seckillGoodsDOS) {
+            String orderMetaKey =
+                RedisKeyConstants.buildSeckillActivityGoodsMetaKey(activityId, seckillGoodsDO.getGoodsId());
+            // 根据商品 ID 获取对应 DO 实体类
+            GoodsDO goodsDO = goodsMap.get(seckillGoodsDO.getGoodsId());
+
+            SeckillActivityGoodsMetaDTO activityGoodsMetaDTO = SeckillActivityGoodsMetaDTO.builder()
+                .seckillGoodsId(seckillGoodsDO.getId())
+                .activityId(activityId)
+                .goodsId(seckillGoodsDO.getGoodsId())
+                .goodsName(Objects.nonNull(goodsDO) ? goodsDO.getGoodsName() : null)
+                .goodsImg(Objects.nonNull(goodsDO) ? goodsDO.getGoodsImg() : null)
+                .seckillPrice(seckillGoodsDO.getSeckillPrice())
+                .beginTime(activityDO.getBeginTime())
+                .endTime(activityDO.getEndTime())
+                .build();
+
+            stringRedisTemplate.opsForValue().set(orderMetaKey, JsonUtils.toJsonString(activityGoodsMetaDTO),
+                                                 ttlSeconds, TimeUnit.SECONDS);
+        }
+
         stringRedisTemplate.opsForValue().set(listKey, JsonUtils.toJsonString(listRspVOS),
                 ttlSeconds, TimeUnit.SECONDS);
         log.info("==> 预热商品列表缓存成功，key：{}，TTL：{}", listKey, ttlSeconds);
@@ -489,6 +559,16 @@ public class GoodsServiceImpl implements GoodsService {
 
         log.info("==> 预热活动 {} 的 {} 个商品详情缓存完成", activityId, seckillGoodsDOS.size());
 
+        // 7.预热秒杀库存
+        for (SeckillGoodsDO seckillGoodsDO : seckillGoodsDOS) {
+            String stockKey = RedisKeyConstants.buildSeckillStockKey(activityId, seckillGoodsDO.getGoodsId());
+            stringRedisTemplate.opsForValue().set(stockKey, String.valueOf(seckillGoodsDO.getSeckillStock()),
+                                                 ttlSeconds, TimeUnit.SECONDS);
+
+            log.info("==> 预热秒杀库存成功，key：{}，stock：{}，TTL：{}",
+                    stockKey, seckillGoodsDO.getSeckillStock(), ttlSeconds);
+        }
+
         return Response.success();
     }
 
@@ -537,7 +617,7 @@ public class GoodsServiceImpl implements GoodsService {
             return cachedList;
         }
 
-        // 设置库存字段值（因为库存变化频繁，需要从数据库查最新的）
+        // 设置库存字段值（从Redis中获取实时库存）
         supplementStock(cachedList, activityId);
 
         // 实时重新计算活动状态
@@ -556,15 +636,27 @@ public class GoodsServiceImpl implements GoodsService {
             jsonValue, FindSeckillGoodsDetailRspVO.class);
 
         // 设置库存字段值（因库存变化频繁，需要从数据库查最新的）
-        SeckillGoodsDO seckillGoodsDO =
-            seckillGoodsDOMapper.selectStockByActivityIdAndGoodsId(activityId, goodsId);
-        if (Objects.nonNull(seckillGoodsDO))
-            cachedDetail.setSeckillStock(seckillGoodsDO.getSeckillStock());
+//        SeckillGoodsDO seckillGoodsDO =
+//            seckillGoodsDOMapper.selectStockByActivityIdAndGoodsId(activityId, goodsId);
+//        if (Objects.nonNull(seckillGoodsDO))
+//            cachedDetail.setSeckillStock(seckillGoodsDO.getSeckillStock());
+
+        // 设置库存字段值（从 Redis 中获取实时库存）
+        supplementStock(cachedDetail, activityId, goodsId);
 
         // 实时重新计算活动状态
         ActivityStatusEnum activityStatusEnum =
             calculateActivityStatus(cachedDetail.getBeginTime(), cachedDetail.getEndTime());
         cachedDetail.setActivityStatus(activityStatusEnum.getStatus());
         return cachedDetail;
+    }
+
+    private void supplementStock(FindSeckillGoodsDetailRspVO rspVO, Long activityId, Long goodsId) {
+        // 从 Redis 中查询库存
+        String stockKey = RedisKeyConstants.buildSeckillStockKey(activityId, goodsId);
+        String stockValue = stringRedisTemplate.opsForValue().get(stockKey);
+
+        // 对返参 VO 设置库存值
+        rspVO.setSeckillStock(SeckillGoodsStockUtils.resolveDisplayStock(stockValue, rspVO.getSeckillStock()));
     }
 }

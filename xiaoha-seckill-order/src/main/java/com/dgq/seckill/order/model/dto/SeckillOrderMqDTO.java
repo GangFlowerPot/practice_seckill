@@ -23,6 +23,12 @@ public class SeckillOrderMqDTO {
     // 秒杀商品id
     private Long goodsId;
 
+    // 商品名称快照
+    private String goodsName;
+
+    // 商品主图快照
+    private String goodsImg;
+
     // 秒杀商品主键id
     private Long seckillGoodsId;
 
