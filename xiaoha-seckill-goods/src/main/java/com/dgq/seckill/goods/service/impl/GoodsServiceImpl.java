@@ -27,6 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RBloomFilter;
 import org.redisson.api.RedissonClient;
 import org.springframework.amqp.rabbit.core.BrokerEvent;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -44,6 +45,9 @@ import com.github.benmanes.caffeine.cache.Cache;
 @Service
 @Slf4j
 public class GoodsServiceImpl implements GoodsService {
+
+    @Value("${seckill.token-gate.multiplier}")
+    private Integer seckillTokenGateMultiplier;
 
     @Resource
     private SeckillGoodsDOMapper seckillGoodsDOMapper;
@@ -567,6 +571,15 @@ public class GoodsServiceImpl implements GoodsService {
 
             log.info("==> 预热秒杀库存成功，key：{}，stock：{}，TTL：{}",
                     stockKey, seckillGoodsDO.getSeckillStock(), ttlSeconds);
+
+            // 预热秒杀令牌大闸：大闸令牌数量 = 秒杀库存 * 放大系数
+            String tokenGateKey = RedisKeyConstants.buildSeckillTokenGateKey(activityId, seckillGoodsDO.getGoodsId());
+            Long tokenGateCount = (long) seckillGoodsDO.getSeckillStock() * seckillTokenGateMultiplier;
+
+            stringRedisTemplate.opsForValue().set(tokenGateKey, String.valueOf(tokenGateCount),
+                                                 ttlSeconds, TimeUnit.SECONDS);
+            log.info("==> 预热秒杀令牌大闸成功，key：{}，tokenCount：{}，multiplier：{}，TTL：{}",
+                    tokenGateKey, tokenGateCount, seckillTokenGateMultiplier, ttlSeconds);
         }
 
         return Response.success();

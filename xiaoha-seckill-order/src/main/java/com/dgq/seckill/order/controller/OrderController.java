@@ -1,13 +1,16 @@
 package com.dgq.seckill.order.controller;
 
 import com.dgq.seckill.common.aspect.ApiOperationLog;
+import com.dgq.seckill.common.utils.IpUtils;
 import com.dgq.seckill.common.utils.Response;
+import com.dgq.seckill.order.aspect.SeckillRateLimit;
 import com.dgq.seckill.order.model.vo.*;
 import com.dgq.seckill.order.service.OrderService;
 import com.dgq.seckill.order.service.SeckillOrderResultNotifyService;
 
 import cn.dev33.satoken.stp.StpUtil;
 import jakarta.annotation.Resource;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,6 +33,7 @@ public class OrderController {
 
     @PostMapping
     @ApiOperationLog(description = "秒杀下单")
+    @SeckillRateLimit(userMaxCount = 5, userWindowSeconds = 10, ipMaxCount = 50, ipWindowSeconds = 10)
     public Response<DoSeckillRspVo> doSeckill(@RequestBody @Validated DoSeckillReqVo reqVo) {
         return orderService.doSeckill(reqVo);
     }
@@ -47,5 +51,11 @@ public class OrderController {
         // 获取当前登录用户id
         long userId = StpUtil.getLoginIdAsLong();
         return seckillOrderResultNotifyService.subscribe(userId, reqVO.getOrderNo());
+    }
+
+    @PostMapping("/token")
+    @ApiOperationLog(description = "获取秒杀令牌")
+    public Response<GetSeckillTokenRspVO> getSeckillToken(@RequestBody @Validated GetSeckillTokenReqVO reqVO) {
+        return orderService.getSeckillToken(reqVO);
     }
 }

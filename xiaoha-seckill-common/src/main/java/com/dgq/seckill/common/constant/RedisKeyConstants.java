@@ -61,6 +61,39 @@ public class RedisKeyConstants {
     // 秒杀商品售罄标记 key 前缀
     public static final String SECKILL_SOLD_OUT_PREFIX = "seckill:soldout:";
 
+    // 秒杀用户维度限流 Key 前缀
+    public static final String SECKILL_RATE_LIMIT_USER_PREFIX = "seckill:rate:user:";
+
+    // 秒杀 IP 维度限流 Key 前缀
+    public static final String SECKILL_RATE_LIMIT_IP_PREFIX = "seckill:rate:ip:";
+
+    // 秒杀下单令牌 key 前缀
+    public static final String SECKILL_ORDER_TOKEN_PREFIX = "seckill:order:token:";
+
+    // 秒杀下单令牌过期时间（单位：秒）
+    public static final long SECKILL_ORDER_TOKEN_TTL_SECONDS = 60;
+
+    // 秒杀令牌大闸 key 前缀
+    public static final String SECKILL_TOKEN_GATE_PREFIX = "seckill:token:gate:";
+
+    // 构建秒杀令牌大闸 key
+    public static String buildSeckillTokenGateKey(Long activityId, Long goodsId) {
+        return SECKILL_TOKEN_GATE_PREFIX + activityId + ":" + goodsId;
+    }
+
+    // 构建秒杀下单令牌 key
+    public static String buildSeckillOrderTokenKey(Long activityId, Long goodsId, Long userId) {
+        return SECKILL_ORDER_TOKEN_PREFIX + activityId + ":" + goodsId + ":" + userId;
+    }
+
+    public static String buildSeckillRateLimitUserKey(Long activityId, Long goodsId, Long userId) {
+        return SECKILL_RATE_LIMIT_USER_PREFIX + activityId + ":" + goodsId + ":" + userId;
+    }
+
+    public static String buildSeckillRateLimitIpKey(Long activityId, Long goodsId, String clientIp) {
+        return SECKILL_RATE_LIMIT_IP_PREFIX + activityId + ":" + goodsId + ":" + clientIp;
+    }
+
     // 构建秒杀商品售罄标记 Key
     public static String buildSeckillSoldOutKey(Long activityId, Long goodsId) {
         return SECKILL_SOLD_OUT_PREFIX + activityId + ":" + goodsId;

@@ -27,12 +27,15 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     SECKILL_ACTIVITY_NOT_EXIST("30001", "秒杀活动不存在"),
     SECKILL_GOODS_NOT_EXIST("30002", "秒杀商品不存在"),
     SECKILL_ACTIVITY_GOODS_EMPTY("30003", "该活动下暂无秒杀商品"),
-    // ----------- 秒杀dingdan模块异常状态码 -----------
+    // ----------- 秒杀订单模块异常状态码 -----------
     SECKILL_ACTIVITY_NOT_STARTED("40001", "秒杀活动未开始"),
     SECKILL_ACTIVITY_ENDED("40002", "秒杀活动已结束"),
     SECKILL_GOODS_SOLD_OUT("40003", "商品已售罄"),
     SECKILL_ORDER_DUPLICATE("40004", "您已参与过此商品的秒杀"),
     SECKILL_ORDER_PROCESSING("40005", "您的订单正在处理中，请勿重复提交"),
+    SECKILL_REQUEST_TOO_FREQUENT("40006", "请求过于频繁，请稍后再试"),
+    SECKILL_TOKEN_INVALID("40007", "秒杀令牌无效，请刷新后重试"),
+    SECKILL_TOKEN_GATE_EMPTY("40008", "本轮抢购资格已发放完"),
     ;
 
     private String errorCode;
