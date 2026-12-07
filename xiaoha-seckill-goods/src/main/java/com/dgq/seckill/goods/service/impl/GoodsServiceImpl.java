@@ -25,10 +25,12 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 
 import org.redisson.api.RBloomFilter;
+import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.amqp.rabbit.core.BrokerEvent;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.TimeoutUtils;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -38,6 +40,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import com.github.benmanes.caffeine.cache.Cache;
+import com.mysql.cj.util.TimeUtil;
 
 /**
  * 商品模块业务
@@ -395,6 +398,29 @@ public class GoodsServiceImpl implements GoodsService {
 
     @Override
     public Response<?> preheatActivityGoods(Long activityId) {
+        // 构建分布式锁 key
+        String lockKey = RedisKeyConstants.buildSeckillActivityPreheatLockKey();
+        // 获取分布式锁对象
+        RLock lock = redissonClient.getLock(lockKey);
+
+        // 若获取锁失败，说明活动正在预热中，直接抛出业务异常
+        if (!lock.tryLock()) {
+            log.warn("==> 活动缓存正在预热中，本次请求跳过，activityId：{}，lockKey：{}", activityId, lockKey);
+            throw new BizException(ResponseCodeEnum.SECKILL_ACTIVITY_PREHEATING);
+        }
+
+        // 获取锁成功，则执行预热逻辑
+        try {
+            return doPreheatActivityGoods(activityId);
+        } finally {
+            // 只释放当前线程持有的锁
+            if (lock.isHeldByCurrentThread()) {
+                lock.unlock();
+            }
+        }
+    }
+
+    private Response<?> doPreheatActivityGoods(Long activityId) {
         log.info("==> 开始预热活动商品缓存，activity：{}", activityId);
 
         // 1.查询活动信息（获取活动结束时间，用于计算动态 TTL）

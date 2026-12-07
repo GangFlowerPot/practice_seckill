@@ -45,7 +45,7 @@
                              targetProject="src/main/java"/>
 
         <!-- 需要生成的表-实体类 -->
-        <table tableName="t_seckill_order" domainObjectName="SeckillOrderDO"
+        <table tableName="t_seckill_order_send_compensation" domainObjectName="SeckillOrderSendCompensationDO"
                enableCountByExample="false"
                enableUpdateByExample="false"
                enableDeleteByExample="false"

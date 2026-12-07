@@ -25,20 +25,19 @@ import com.dgq.seckill.order.enums.SeckillStockDeductResultEnum;
 import com.dgq.seckill.order.model.dto.SeckillOrderMqDTO;
 import com.dgq.seckill.order.model.vo.*;
 import com.dgq.seckill.order.mq.SeckillOrderMessageSender;
-import com.dgq.seckill.order.service.OrderService;
-import com.dgq.seckill.order.service.SeckillOrderResultNotifyService;
-import com.dgq.seckill.order.service.SeckillRateLimitService;
-import com.dgq.seckill.order.service.SeckillStockService;
+import com.dgq.seckill.order.service.*;
 import com.dgq.seckill.order.utils.OrderLockUtils;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.rabbit.core.BrokerEvent;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -48,6 +47,8 @@ import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -71,7 +72,7 @@ public class OrderServiceImpl implements OrderService {
     private final DefaultRedisScript<Long> seckillCheckTokenScript;
 
     // 秒杀令牌大闸 lua 脚本
-    private final DefaultRedisScript<Long> seckillTokenGateScript;
+    private final DefaultRedisScript<String> seckillTokenGateScript;
 
     public OrderServiceImpl() {
         this.seckillCheckTokenScript = new DefaultRedisScript<>();
@@ -80,7 +81,7 @@ public class OrderServiceImpl implements OrderService {
 
         this.seckillTokenGateScript = new DefaultRedisScript<>();
         this.seckillTokenGateScript.setLocation(new ClassPathResource("lua/seckill_token_gate.lua"));
-        this.seckillTokenGateScript.setResultType(Long.class);
+        this.seckillTokenGateScript.setResultType(String.class);
     }
 
     @Resource
@@ -119,6 +120,12 @@ public class OrderServiceImpl implements OrderService {
     @Resource
     private SeckillRateLimitService seckillRateLimitService;
 
+    @Resource(name = "seckillOrderQueueDrainExecutor")
+    private ThreadPoolTaskExecutor seckillOrderQueueDrainExecutor;
+
+    @Resource
+    private SeckillCaptchaService seckillCaptchaService;
+
     @Override
 //    @Transactional(rollbackFor = Exception.class)
     /**
@@ -127,13 +134,49 @@ public class OrderServiceImpl implements OrderService {
      * 而 TransactionTemplate 是编程式事务，可以在方法内部任意位置开启和提交事务，
      */
     public Response<DoSeckillRspVo> doSeckill(DoSeckillReqVo reqVo) {
+        // 获取登录用户 id
+        long userId = StpUtil.getLoginIdAsLong();
 
+        try {
+            // 将秒杀下单核心逻辑，提交到固定大小线程池中，限制同一时刻真正进入下单链路的请求数量
+            return seckillOrderQueueDrainExecutor.submit(() -> doSeckillInternal(reqVo, userId)).get();
+        } catch (RejectedExecutionException e) {
+            // 线程池队列已满，说明当前瞬时请求过多，直接快速失败
+            log.warn("==> 秒杀下单队列泄洪线程池已满，activityId：{}，goodsId：{}，userId：{}",
+                    reqVo.getActivityId(), reqVo.getGoodsId(), userId);
+            throw new BizException(ResponseCodeEnum.SECKILL_SYSTEM_BUSY);
+        } catch (InterruptedException e) {
+            // 当前请求线程被中断，快速失败
+            Thread.currentThread().interrupt();
+            log.warn("==> 秒杀下单任务被中断，activityId：{}，goodsId：{}，userId：{}",
+                    reqVo.getActivityId(), reqVo.getGoodsId(), userId);
+            throw new BizException(ResponseCodeEnum.SECKILL_SYSTEM_BUSY);
+        } catch (ExecutionException e) {
+            // 线程内部执行错误，业务异常需要原样抛出
+            Throwable cause = e.getCause();
+
+            if (cause instanceof BizException bizException) {
+                throw bizException;
+            }
+            if (cause instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw new IllegalStateException("秒杀下单任务执行失败", cause);
+        }
+    }
+
+    /**
+     * 真正执行秒杀下单逻辑
+     * @param reqVo
+     * @param userId
+     * @return
+     */
+    private Response<DoSeckillRspVo> doSeckillInternal(DoSeckillReqVo reqVo, Long userId) {
         Long activityId = reqVo.getActivityId();
         Long goodsId = reqVo.getGoodsId();
         LocalDateTime now = LocalDateTime.now();
 
         // 1.获取当前登录用户id
-        long userId = StpUtil.getLoginIdAsLong();
         log.info("==> 当前登录用户id：{}", userId);
 
         // 校验秒杀令牌
@@ -224,9 +267,18 @@ public class OrderServiceImpl implements OrderService {
         saveOrderStatus(userId, orderNo, OrderStatusEnum.PROCESSING.getStatus());
 
         // 发送 MQ，内部会携带 CorrelationData(orderNo)，方便生产者确认回调定位消息
-        boolean isSendSuccess = seckillOrderMessageSender.send(seckillOrderMqDTO);
+        // Spring Retry 重试耗尽后，如果仍失败，会抛出原始的 AmqpException，在这里统一接住
+        boolean isSendSuccess;
+        try {
+            isSendSuccess = seckillOrderMessageSender.send(seckillOrderMqDTO);
+        } catch (Exception e) {
+            // 多次重试后，仍然发送失败
+            log.error("==> 秒杀下单消息发送失败，orderNo：{}", orderNo, e);
+            isSendSuccess = false;
+        }
+        
         if (!isSendSuccess) {
-            log.warn("==> 秒杀下单消息发送结果未知，订单保持处理等待后续确认，orderNo：{}", orderNo);
+            log.warn("==> 秒杀下单消息发送失败，已进入补偿链路，订单保持处理中，orderNo：{}", orderNo);
         }
 
         // 立即响应参数 ”处理中“，扣库存 + 建订单交给消费者异步处理
@@ -465,6 +517,9 @@ public class OrderServiceImpl implements OrderService {
         Long goodsId = reqVO.getGoodsId();
         long userId = StpUtil.getLoginIdAsLong();
 
+        // 获取秒杀令牌前，先校验行为验证码，避免脚本直接高频刷新 token
+        // seckillCaptchaService.verify(reqVO.getCaptchaId());
+
         // 从 Redis 中查询秒杀商品元数据，确认该活动商品已经预热
         String redisKey = RedisKeyConstants.buildSeckillActivityGoodsMetaKey(activityId, goodsId);
         String cachedValue = stringRedisTemplate.opsForValue().get(redisKey);
@@ -485,37 +540,89 @@ public class OrderServiceImpl implements OrderService {
             throw new BizException(ResponseCodeEnum.SECKILL_ACTIVITY_ENDED);
         }
 
-        // 先判断用户是不是已经有过一个未过期的令牌 token
+        // 构建秒杀令牌 key
         String tokenKey = RedisKeyConstants.buildSeckillOrderTokenKey(activityId, goodsId, userId);
-        String cachedToken = stringRedisTemplate.opsForValue().get(tokenKey);
+        // 构建令牌大闸 key
+        String tokenGateKey = RedisKeyConstants.buildSeckillTokenGateKey(activityId, goodsId);
+        // 先生成一个候选秒杀令牌，至于是否写入 Redis，在 lua 脚本中去原子判断
+        String candidateToken  = generateSeckillToken();
 
-        // 如果不为空
-        if (StrUtil.isNotBlank(cachedToken)) {
-            Long expireSeconds = stringRedisTemplate.getExpire(tokenKey, TimeUnit.SECONDS);
-            log.info("==> 当前用户已经存在有效秒杀令牌，userId：{}，activityId：{}，goodsId：{}，tokenKey：{}",
-                    userId, activityId, goodsId, tokenKey);
+        // 执行 lua 脚本
+        String tokenGateResult = stringRedisTemplate.execute(seckillTokenGateScript, List.of(tokenKey, tokenGateKey),
+                candidateToken, String.valueOf(RedisKeyConstants.SECKILL_ORDER_TOKEN_TTL_SECONDS));
 
-            return Response.success(GetSeckillTokenRspVO.builder()
-                                    .token(cachedToken)
-                                    .expireSeconds(expireSeconds)
-                                    .build());
+        return buildTokenGateResponse(
+            tokenGateResult, userId, activityId, goodsId, tokenKey, tokenGateKey);
+    }
+
+    /**
+     * 构建秒杀令牌大闸响应
+     *
+     * @param tokenGateResult
+     * @param userId
+     * @param activityId
+     * @param goodsId
+     * @param tokenKey
+     * @param tokenGateKey
+     * @return
+     */
+    private Response<GetSeckillTokenRspVO> buildTokenGateResponse(String tokenGateResult, long userId, Long activityId,
+            Long goodsId, String tokenKey, String tokenGateKey) {
+        if (StrUtil.isBlank(tokenGateResult)) {
+            throw new IllegalStateException("执行秒杀令牌大闸 lua 脚本失败");
         }
 
-        // 获取用户级令牌前，先从活动商品维度的大闸中，扣减 1 个放行名额
-        checkSeckillTokenGate(activityId, goodsId);
+        // 分割 lua 执行结果
+        String[] resultArr = tokenGateResult.split("\\|", -1);
+        if (resultArr.length != 3) {
+            throw new IllegalStateException("秒杀令牌大闸 lua 脚本返回格式错误：" + tokenGateResult);
+        }
 
-        // 生成秒杀令牌，并写入 Redis
-        String token = generateSeckillToken();
-        stringRedisTemplate.opsForValue().set(tokenKey, token,
-                RedisKeyConstants.SECKILL_ORDER_TOKEN_TTL_SECONDS, TimeUnit.SECONDS);
+        // 返回码
+        Long resultCode = Long.valueOf(resultArr[0]);
+        // 秒杀令牌
+        String token = resultArr[1];
+        // 过期时间
+        Long expireSeconds = Long.valueOf(resultArr[2]);
 
-        log.info("==> 生成秒杀令牌，userId：{}，activityId：{}，goodsId：{}，tokenKey：{}",
-                userId, activityId, goodsId, tokenKey);
+        if (Objects.equals(resultCode, -1L)) {
+            log.error("==> 秒杀令牌大闸未预热，key：{}", tokenGateKey);
+            throw new IllegalStateException("秒杀令牌大闸未预热，请先预热活动");
+        }
+
+        if (Objects.equals(resultCode, -0L)) {
+            log.error("==> 秒杀令牌大闸名额已发完，key：{}", tokenGateKey);
+            throw new BizException(ResponseCodeEnum.SECKILL_TOKEN_GATE_EMPTY);
+        }
+
+        if (Objects.equals(resultCode, 2L)) {
+            log.error("==> 当前用户已存在有效秒杀令牌，userId：{}，activityId：{}，goodsId：{}，tokenKey：{}",
+                      userId, activityId, goodsId, tokenKey);
+        } else if (Objects.equals(resultCode, 1L)) {
+            log.info("==> 生成秒杀令牌，userId：{}，activityId：{}，goodsId：{}，tokenKey：{}",
+                    userId, activityId, goodsId, tokenKey);
+        } else {
+            throw new IllegalStateException("秒杀令牌大闸 lua 脚本返回未知结果吗：" + resultCode);
+        }
 
         return Response.success(GetSeckillTokenRspVO.builder()
-                .token(token)
-                .expireSeconds(RedisKeyConstants.SECKILL_ORDER_TOKEN_TTL_SECONDS)
-                .build());
+                                .token(token)
+                                .expireSeconds(resolveTokenExpireSeconds(expireSeconds))
+                                .build()
+                               );
+    }
+
+    /**
+     * 解析秒杀令牌剩余过期时间
+     *
+     * @param expireSeconds
+     * @return
+     */
+    private Long resolveTokenExpireSeconds(Long expireSeconds) {
+        if (Objects.isNull(expireSeconds) || expireSeconds <=0 ) {
+            return RedisKeyConstants.SECKILL_ORDER_TOKEN_TTL_SECONDS;
+        }
+        return expireSeconds;
     }
 
     /**
@@ -556,30 +663,5 @@ public class OrderServiceImpl implements OrderService {
 
         // 转成字符串
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
-
-    private void checkSeckillTokenGate(Long activityId, Long goodsId) {
-        // 构建令牌大闸 Redis key
-        String tokenGateKey = RedisKeyConstants.buildSeckillTokenGateKey(activityId, goodsId);
-
-        // 执行 lua 脚本
-        Long result = stringRedisTemplate.execute(seckillTokenGateScript, List.of(tokenGateKey));
-        if (Objects.isNull(result)) {
-            throw new IllegalStateException("执行秒杀令牌大闸 lua 脚本失败");
-        }
-
-        if (Objects.equals(result, -1L)) {
-            log.error("==> 秒杀令牌大闸未预热，key：{}", tokenGateKey);
-            throw new IllegalStateException("秒杀令牌大闸未预热，请先预热活动");
-        }
-
-        if (Objects.equals(result, 0L)) {
-            log.error("==> 秒杀令牌大闸名额已发完，key：{}", tokenGateKey);
-            throw new BizException(ResponseCodeEnum.SECKILL_TOKEN_GATE_EMPTY);
-        }
-
-        if (!Objects.equals(result, 1L)) {
-            throw new IllegalStateException("秒杀令牌大闸 lua 脚本返回未知结果码：" + result);
-        }
     }
 }

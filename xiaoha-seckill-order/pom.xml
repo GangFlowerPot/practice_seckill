@@ -18,5 +18,10 @@
             <groupId>com.dgq</groupId>
             <artifactId>xiaoha-seckill-common</artifactId>
         </dependency>
+
+        <dependency>
+            <groupId>cloud.tianai.captcha</groupId>
+            <artifactId>tianai-captcha-springboot-starter</artifactId>
+        </dependency>
     </dependencies>
 </project>

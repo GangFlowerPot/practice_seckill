@@ -76,6 +76,14 @@ public class RedisKeyConstants {
     // 秒杀令牌大闸 key 前缀
     public static final String SECKILL_TOKEN_GATE_PREFIX = "seckill:token:gate:";
 
+    // 活动缓存预热分布式锁 key
+    public static final String SECKILL_ACTIVITY_PREHEAT_LOCK_KEY = "seckill:locak:activity:preheat";
+
+    // 构建活动缓存预热分布式锁
+    public static String buildSeckillActivityPreheatLockKey() {
+        return SECKILL_ACTIVITY_PREHEAT_LOCK_KEY;
+    }
+
     // 构建秒杀令牌大闸 key
     public static String buildSeckillTokenGateKey(Long activityId, Long goodsId) {
         return SECKILL_TOKEN_GATE_PREFIX + activityId + ":" + goodsId;

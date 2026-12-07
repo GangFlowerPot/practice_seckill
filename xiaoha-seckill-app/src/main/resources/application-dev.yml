@@ -61,6 +61,7 @@ spring:
       simple:
         prefetch: 5 # 每个消费者最多持有 5 条未 ack 消息
         acknowledge-mode: manual # 开启手动ack，消费者处理成功后再确认消息
+        # auto-startup: false
 # MyBatis 开发环境专属配置
 mybatis:
   configuration:
